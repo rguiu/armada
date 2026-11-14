@@ -6,6 +6,7 @@ import os
 import platform
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -22,6 +23,25 @@ def _escape_applescript(s: str) -> str:
     return s.replace("\\", "\\\\").replace('"', '\\"')
 
 
+def _can_switch_client() -> bool:
+    """Only an interactive caller inside tmux may switch the current client."""
+    return bool(os.environ.get("TMUX")) and sys.stdin.isatty()
+
+
+def _switch_client(session: str) -> bool:
+    """Switch the tmux client that invoked us, when we are actually inside tmux.
+
+    This is a fallback for interactive callers, not the primary path: the
+    armada server is often started from inside tmux, so inheriting TMUX must
+    not silently hijack whichever client happens to be attached.
+    """
+    if not _can_switch_client():
+        return False
+    result = subprocess.run(["tmux", "switch-client", "-t", session],
+                            capture_output=True)
+    return result.returncode == 0
+
+
 def attach_to_node(name: str, colour: str = "#8b949e",
                    session_id: str | None = None) -> str | None:
     """Open a terminal attached to the named tmux session.
@@ -31,10 +51,6 @@ def attach_to_node(name: str, colour: str = "#8b949e",
 
     tmux_session.cleanup_stale_sessions()
     session = session_id or tmux_session.agent_session(name)
-
-    if os.environ.get("TMUX"):
-        subprocess.run(["tmux", "switch-client", "-t", session])
-        return None
 
     system = platform.system()
 
@@ -48,9 +64,16 @@ def attach_to_node(name: str, colour: str = "#8b949e",
         result = _try_terminal_attach(name, session_id)
         if result is None:
             return None
+        if _switch_client(session):
+            return None
         return "Cannot auto-open terminal. Run: tmux attach -t armada"
     else:
-        return _try_linux_attach(name, colour, session_id)
+        result = _try_linux_attach(name, colour, session_id)
+        if result is None:
+            return None
+        if _switch_client(session):
+            return None
+        return result
 
 
 def _try_iterm_attach(name: str, colour: str, session_id: str | None = None) -> str | None:

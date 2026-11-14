@@ -235,7 +235,7 @@ can appear before or after the command.
 | `armada status [--json]` | Show server and fleet status |
 | `armada nodes [--watch] [--all] [--json]` | List agents; `--watch` opens the live dashboard |
 | `armada create [-p <path-or-id>] [-n name] [-a agent]` | Create a new agent node (default project: current directory) |
-| `armada attach <name> [--split]` | Attach to a node by name |
+| `armada attach <name> [--split]` | Open a node in a new terminal (`--split` switches the current tmux client instead) |
 | `armada restart <name-or-id>` | Kill and recreate a node |
 | `armada logs <name> [-f] [-n 20]` | Tail a node's activity log |
 | `armada projects [list\|scan\|add <path>\|rm]` | Manage project folders |
