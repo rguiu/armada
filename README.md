@@ -46,6 +46,10 @@ armada setup                # install agent skills and MCP config
 ```bash
 docker build -t armada .
 docker run -d -p 9100:9100 --name armada armada
+
+# The container has its own token. Read it, then open the dashboard once with it:
+docker exec armada armada token
+# http://127.0.0.1:9100/?token=<token-from-above>
 ```
 </details>
 
@@ -62,16 +66,32 @@ bash install.sh
 ## Quick Start
 
 ```bash
-armada                     # start server + open dashboard
+armada                     # start server + open dashboard with a one-time login ticket
 ```
 
-Open `http://127.0.0.1:9100`.
+If your browser opens automatically, you're done. Otherwise, with the server running:
 
-1. **Register a project** — sidebar Projects → **+ Add**. Give it an ID, name, and directory path.
+```bash
+armada token --qr          # prints a 60-second login URL and QR code
+```
+
+Open the printed link or scan the QR. The ticket logs you in once, sets an `HttpOnly` cookie for 7 days, and redirects to the dashboard. Opening `http://127.0.0.1:9100` without a ticket or cookie returns `401 Unauthorized` — this is intentional.
+
+1. **Pick a project folder** — sidebar Projects → **+ Add** and enter a path (name defaults to the folder name). Or click **Scan** to find git repos under `project_roots` in `~/.armada/config.yaml`.
 2. **Create a node** — click **+ Node**, pick a project, choose an agent type (OpenCode, Claude Code, or Bash), optionally add an initial prompt.
 3. **Attach** — select the node and click **Attach**. Opens the agent session in iTerm2 (macOS) or in-browser via xterm.js.
 4. **Monitor** — see status, activity logs, and task history in real time.
-5. **Connect other devices** — scan the QR code in the sidebar to open the dashboard on your phone or tablet.
+5. **Connect other devices** — start with `armada --lan`, then run `armada token --qr --lan` and scan the QR. Tickets expire after 60 seconds; rerun the command for a fresh one.
+
+### Authentication
+
+The dashboard and API are protected by a token stored in `~/.armada/token` (mode `0600`). The browser gets it through a one-time ticket and an `HttpOnly` cookie; API clients can send it directly:
+
+```bash
+curl -H "Authorization: Bearer $(armada token)" http://127.0.0.1:9100/api/tree
+```
+
+`/health` is the only public endpoint. To log in again after clearing cookies, run `armada token --qr`.
 
 ![Armada Dashboard](img/armada.png)
 
@@ -120,11 +140,11 @@ Armada supports Claude Code, OpenCode, and Bash as agent types.
 
 ### OpenCode
 
-- **MCP Server** — typed tools (`spawn_node`, `send_message`, `report_status`, etc.) directly in the agent's tool palette. Auto-configured via `opencode.json`.
-- **Plugin system** — an `armada-pending` plugin hooks into OpenCode's event loop. Agents automatically report status.
+- **MCP Server** — typed tools (`spawn_node`, `send_message`, `report_status`, etc.) directly in the agent's tool palette. Configured under `mcp.servers` in `opencode.json`.
+- **Plugin system** — the `armada-pending` plugin uses OpenCode 2.x's V2 plugin API (`Plugin.define`). It is installed to `.opencode/plugins/` in a project or `~/.config/opencode/plugins/` globally, where OpenCode discovers it automatically.
 - **Skills** — `armada-node` and `armada-worker` skill files teach agents orchestration and messaging patterns.
 
-To use: install OpenCode, make sure `opencode` is on your PATH, run `armada setup`.
+To use: install OpenCode from [opencode.ai](https://opencode.ai), make sure `opencode` is on your PATH, run `armada setup`.
 
 ### Claude Code
 
@@ -141,10 +161,10 @@ Bare shell nodes without an agent. Useful for running scripts or manual commands
 
 | | OpenCode | Claude Code |
 |---|---|---|
-| **Install** | `pip install opencode` | `npm install -g @anthropic-ai/claude-code` |
-| **Status reporting** | Plugin (TypeScript, event-driven) | Shell hooks (pre/post-tool, stop) |
-| **Permissions** | Permission events in plugin | `claude-permission.sh` hook |
-| **Cost tracking** | Token usage from step-finish events | Not built in |
+| **Install** | install from [opencode.ai](https://opencode.ai) | `npm install -g @anthropic-ai/claude-code` |
+| **Status reporting** | Plugin (TypeScript, V2 event hooks) | Shell hooks (pre/post-tool, stop) |
+| **Permissions** | `permission.asked` / `permission.replied` events | `claude-permission.sh` hook |
+| **Cost tracking** | Token/cost usage from `session.usage.updated` | Not built in |
 | **Best for** | Open-source workflows, custom plugins | Anthropic ecosystem, official support |
 
 Either works. Pick based on which agent you already have installed.
@@ -203,24 +223,51 @@ Armada uses a FastAPI server with SQLite (WAL). Each agent is backed by a tmux s
 
 ## Commands
 
+`armada --help` lists every command, and `armada <command> --help` shows its options.
+Global flags (`--lan`, `--qr`, `--no-browser`, `--keep-token`, `--foreground`)
+can appear before or after the command.
+
 | Command | Description |
 |---|---|
-| `armada` | Start daemon + open dashboard |
-| `armada --no-browser` | Start server without opening browser |
+| `armada` | Start the daemon and open the dashboard (default) |
+| `armada start` | Start the server (`--foreground` to stay attached) |
 | `armada stop` | Stop the daemon |
-| `armada nodes --watch` | Live terminal dashboard |
-| `armada create -p <project>` | Create a new agent node |
-| `armada nodes` | List all agents |
-| `armada attach <name>` | Attach to a node by name |
-| `armada projects` | List projects |
-| `armada projects add <id> <name> <path>` | Register a project |
-| `armada setup` | Install skills and MCP config |
+| `armada status [--json]` | Show server and fleet status |
+| `armada nodes [--watch] [--all] [--json]` | List agents; `--watch` opens the live dashboard |
+| `armada create [-p <path-or-id>] [-n name] [-a agent]` | Create a new agent node (default project: current directory) |
+| `armada attach <name> [--split]` | Open a node in a new terminal (`--split` switches the current tmux client instead) |
+| `armada restart <name-or-id>` | Kill and recreate a node |
+| `armada logs <name> [-f] [-n 20]` | Tail a node's activity log |
+| `armada projects [list\|scan\|add <path>\|rm]` | Manage project folders |
+| `armada config [show\|init\|set]` | Show or edit `~/.armada/config.yaml` |
+| `armada service install` | Install as a launchd/systemd service |
+| `armada setup` | Install skills, hooks, and MCP config |
+| `armada agents [--json]` | Show detected agent CLIs and versions |
 | `armada mcp` | Start the MCP server (stdio mode) |
-| `armada report <status> <msg>` | Report node status |
-| `armada doctor` | Clean up stale sessions and DB state |
-| `armada --lan` | Bind to LAN IP (access from other devices) |
+| `armada report <status> <msg>` | Report node status (used by agent hooks) |
+| `armada doctor [--nuke]` | Clean up stale sessions and DB state |
+| `armada token [--qr] [--lan]` | Print the raw auth token, or a one-time login link/QR (60s) |
+| `armada demodb [seed\|path]` | Seed a demo database for recordings |
+| `armada version` / `armada --version` | Print the Armada version |
+
+Examples:
+
+```bash
+armada --lan --no-browser      # start on the LAN without opening a browser
+armada token --qr --lan        # fresh 60s login link/QR for a phone or tablet
+armada nodes --watch           # live terminal dashboard
+armada nodes --all --json      # script-friendly agent list, including dead nodes
+armada create -p ~/Projects/armada -a claude -m "review the auth module"
+armada logs HOOK20 -f
+```
+
+Output is colourised automatically on a TTY. Use `--color` to force it, or `--no-color`
+/ `NO_COLOR=1` to disable it. Commands that support `--json` are safe to pipe.
+
 
 ## API Endpoints
+
+All `/api/*` routes and `/metrics` require `Authorization: Bearer $(armada token)` (browsers use the dashboard cookie). `/health` is public and minimal.
 
 | Method | Path | Purpose |
 |---|---|---|
@@ -229,7 +276,7 @@ Armada uses a FastAPI server with SQLite (WAL). Each agent is backed by a tmux s
 | `GET` | `/api/nodes/:id` | Node detail + reports |
 | `DELETE` | `/api/nodes/:id` | Kill node + cascades to children |
 | `POST` | `/api/nodes/:id/send` | Send command to worker |
-| `POST` | `/api/report` | Agent status report |
+| `POST` | `/api/report` | Agent status report (token required) |
 | `POST` | `/api/nodes/:id/messages` | Send message to node |
 | `GET` | `/api/nodes/:id/messages` | Read node inbox |
 | `PATCH` | `/api/messages/:id` | Acknowledge message |
@@ -237,11 +284,13 @@ Armada uses a FastAPI server with SQLite (WAL). Each agent is backed by a tmux s
 | `POST` | `/api/queue` | Post task to work queue |
 | `GET` | `/api/queue` | List unclaimed tasks |
 | `POST` | `/api/queue/:id/claim` | Claim a queue task |
-| `GET/POST/DELETE` | `/api/project-labels` | CRUD project directories |
-| `GET` | `/health` | Health check |
-| `GET` | `/metrics` | Prometheus metrics |
+| `GET/POST/DELETE` | `/api/project-labels` | List/register/remove project folders (`POST` accepts `{"path"}`) |
+| `GET` | `/api/project-labels/discover` | Scan `project_roots` for unregistered projects |
+| `GET` | `/api/pair-ticket` | Create a one-time dashboard login ticket |
+| `GET` | `/health` | Public liveness check (`status`, `version`) |
+| `GET` | `/metrics` | Prometheus metrics (token required) |
 
-Full API docs at `http://127.0.0.1:9100/docs` (FastAPI Swagger UI).
+Full API docs at `http://127.0.0.1:9100/docs` (FastAPI Swagger UI). Endpoints will prompt for the bearer token.
 
 ## Development
 
